@@ -1,5 +1,5 @@
 /* N8Books service worker — offline-first app shell */
-const CACHE = 'n8books-v33';
+const CACHE = 'n8books-v34';
 const OCR_CACHE = 'n8books-ocr-v1';
 const ASSETS = [
   './',

@@ -320,7 +320,7 @@ html[data-theme="light"]{--mut:#44567d}
   <div class="navlinks" id="navlinks">
     <button data-page="dash" class="on">📊 Dashboard</button>
     <button data-page="txns">🧾 Transactions</button>
-    <button data-page="import">📥 Import<span class="navbdg" id="inboxBdg" style="display:none"></span></button>
+    <button data-page="import">📥 Import</button>
     <button data-page="mileage">🚗 Mileage</button>
     <button data-page="tax">🧮 Tax Center</button>
     <button data-page="writeoffs">💸 Write-Offs</button>
@@ -1008,7 +1008,7 @@ async function drivePullInbox(manual){
     _inboxPulledAt=Date.now();
     if(added>0){saveDB();if(currentPage()==='import')renderImport();if(manual)toast('🤖 '+added+' new collected transaction'+(added===1?'':'s')+' waiting in the inbox')}
     else if(manual)toast('🤖 Inbox is up to date — nothing new collected');
-    updateInboxBadge();
+    maybeShowInboxPopup();
     return added;
   }catch(e){if(manual)toast('⚠️ Inbox pull failed: '+e.message);return 0}
   finally{_inboxPullBusy=false}
@@ -3211,10 +3211,10 @@ async function driveAutoLoadOnOpen(){
     toast('☁️ Your books loaded automatically from Google Drive');
   }
   maybeAutoPullInbox();
-  updateInboxBadge();
+  maybeShowInboxPopup();
 }
 setTimeout(()=>{driveAutoLoadOnOpen()},800);
-setTimeout(()=>{updateInboxBadge()},2600);
+setTimeout(()=>{maybeShowInboxPopup()},2600);
 renderBackupChip();
 setInterval(renderBackupChip,60000);
 </script>
@@ -3256,7 +3256,7 @@ let _onDash304=true;
 let _returning304=false;
 function navState304(){try{if(window.N8Native&&typeof N8Native.setNavState==='function')N8Native.setNavState(!!($('#modalWrap')&&$('#modalWrap').classList.contains('on')),_onDash304)}catch(e){}}
 function faultCount304(){try{return JSON.parse(localStorage.getItem('n8books_faultLog')||'[]').length}catch(e){return 0}}
-function updateInboxBadge(){try{const n=(typeof inboxItems==='function')?inboxItems().length:0;['inboxBdg','inboxBdgM'].forEach(id=>{const el=document.getElementById(id);if(el){el.textContent=n;el.style.display=n?'':'none'}})}catch(e){}}
+function updateInboxBadge(){try{const n=(typeof inboxItems==='function')?inboxItems().length:0;['inboxBdgM'].forEach(id=>{const el=document.getElementById(id);if(el){el.textContent=n;el.style.display=n?'':'none'}})}catch(e){}}
 function printTaxSummary(){if(window.N8Native&&typeof N8Native.printPage==='function'){N8Native.printPage()}else{window.print()}}
 /* item 13 (round 2, found in live verification): setTheme only flips the
    CSS variables — the chart CANVASES are bitmaps painted with the old
