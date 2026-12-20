@@ -499,26 +499,47 @@ const RULES=[
  [/rent|landlord/i,'rent','per'],
  [/grocery|walmart|target|aldi|costco/i,'other','per'],
 ];
-function autoCat(desc,amt){
+function autoCat(desc,amt){const r=autoCatFull(desc,amt);return {cat:r.cat,biz:r.biz}}
+/* autoCatFull: same picks as autoCat, plus `matched` — true when a real
+   rule/store pattern hit, false when only the fallback guess remains.
+   The Cash App auto-post partition (v30.6) relies on that distinction:
+   a fallback guess is NOT a derivable category. */
+function autoCatFull(desc,amt){
   const d=(desc||'').toLowerCase();
   if(/amway|ltd\b/.test(d)){
-    if(amt>0)return {cat:'inc_1099',biz:'amw'};
-    if(/conference|ticket|summit|registration/.test(d))return {cat:'train',biz:'amw'};
-    return {cat:'prod',biz:'amw'};
+    if(amt>0)return {cat:'inc_1099',biz:'amw',matched:true};
+    if(/conference|ticket|summit|registration/.test(d))return {cat:'train',biz:'amw',matched:true};
+    return {cat:'prod',biz:'amw',matched:true};
   }
   // Nathan's defaults (2026-11-14): grocery stores and Amazon purchases
   // are Personal unless he flips them. Amazon PAY stays W-2 (the RULES
   // entry below) — only Amazon spending flips to personal.
-  if(amt<0&&/amazon|amzn/i.test(d))return {cat:'other',biz:'per'};
-  if(amt<0&&/\bgiant\b|food lion|weis|safeway|\baldi\b|\blidl\b|kroger|publix|harris teeter|shoprite|shop rite|stop\s?&\s?shop|\bacme\b|trader joe|whole foods|wegmans|sprouts|grocery|supermarket|food market/i.test(d))return {cat:'other',biz:'per'};
+  if(amt<0&&/amazon|amzn/i.test(d))return {cat:'other',biz:'per',matched:true};
+  if(amt<0&&/\bgiant\b|food lion|weis|safeway|\baldi\b|\blidl\b|kroger|publix|harris teeter|shoprite|shop rite|stop\s?&\s?shop|\bacme\b|trader joe|whole foods|wegmans|sprouts|grocery|supermarket|food market/i.test(d))return {cat:'other',biz:'per',matched:true};
   for(const [re,cat,biz] of RULES){
     if(re.test(d)){
-      if(amt>0&&(cat==='labor'||cat==='supplies'))return {cat:'inc_sales',biz:'cfp'};
-      return {cat:cat||(amt>0?'inc_other':'other'),biz:biz||(amt>0?'per':'cfp')};
+      if(amt>0&&(cat==='labor'||cat==='supplies'))return {cat:'inc_sales',biz:'cfp',matched:true};
+      return {cat:cat||(amt>0?'inc_other':'other'),biz:biz||(amt>0?'per':'cfp'),matched:true};
     }
   }
-  return amt>0?{cat:'inc_other',biz:'per'}:{cat:'other',biz:'cfp'};
+  return amt>0?{cat:'inc_other',biz:'per',matched:false}:{cat:'other',biz:'cfp',matched:false};
 }
+
+/* ---- Standing vendor defaults (Nathan, 2026-12-11) ----
+   Flat rulings baked in as defaults, applied on every import path
+   (learned vendorRules in DB still apply elsewhere; these two win
+   for their vendors, no exceptions):
+   - ALL Giant / Giant Food purchases -> Personal lane (biz per).
+     Lane only: the category still derives as usual.
+   - ALL Home Depot purchases -> CFP materials (biz cfp, cat supplies).
+     Lane AND category fixed. Name variants: Home Depot / The Home
+     Depot / homedepot. */
+const DEFAULT_VENDOR_RULES=[
+ {re:/home\s?depot/i,cat:'supplies',biz:'cfp'},
+ {re:/\bgiant\b|giant food/i,biz:'per'},
+];
+function defaultVendorRule(desc){const d=String(desc||'');for(const r of DEFAULT_VENDOR_RULES){if(r.re.test(d))return r}return null}
+function applyVendorDefaults(row){const dv=defaultVendorRule(row.desc);if(!dv)return row;if(dv.cat)row.cat=dv.cat;if(dv.biz)row.biz=dv.biz;row.owner=ownerForBiz(row.biz);return row}
 
 /* ================= STATE ================= */
 const KEY='n8books_v1';
@@ -1156,10 +1177,10 @@ function renderImport(){
   $('#page-import').innerHTML=`
   ${inboxPanelHTML()}
   <div class="panel reveal in"><h2>💵 Cash App Import Helper</h2>
-    <p class="hint">Cash App isn't in Plaid, so its history comes in by file — with the <b>same preview-first flow as every other upload: nothing saves until you tap Import on the review screen.</b></p>
+    <p class="hint">Cash App isn't in Plaid, so its history comes in by file. <b>Your label rule (Dec 11): labeled purchases post straight into the books by their label</b> — with a summary and one-tap Undo. Everything else (unlabeled rows, money in, labels with no category match) still uses the preview-first review screen, same as every other upload.</p>
     <p class="hint" style="margin-bottom:6px">1️⃣ <b>Get the CSV:</b> on <b>cash.app</b> (web) → Activity → Statements → Export CSV. In the Cash App: Profile → Documents → Account Statements → pick a month → Export.</p>
     <p class="hint" style="margin-bottom:6px">2️⃣ <b>Pick the file below</b> — N8Books reads Cash App's own columns: <b>Net Amount</b> (fees already in), each row named by who it was with, categories pre-filled by your rules and learned vendors.</p>
-    <p class="hint">3️⃣ <b>Review &amp; import:</b> pending/failed rows are skipped, bank cash-outs start unchecked (↔ self-transfer), duplicates are flagged — then import what's checked.</p>
+    <p class="hint">3️⃣ <b>What happens on pick:</b> labeled purchases with a derivable category <b>auto-post immediately</b> (snapshot taken first — Undo restores the books exactly; duplicates are never double-posted). The rest lands on the review screen: pending/failed rows are skipped, bank cash-outs start unchecked (↔ self-transfer), duplicates are flagged — then import what's checked.</p>
     <button class="btn" onclick="document.getElementById('caFileIn').click()">📂 Choose Cash App CSV</button>
     <input type="file" id="caFileIn" accept=".csv,text/csv" hidden>
   </div>
@@ -1245,7 +1266,7 @@ function normDate(s){
 function guessDate(cells){for(const c of cells){const d=normDate(c);if(d)return d}return ''}
 function mkImportRow(date,desc,amt){
   const a=autoCat(desc,amt);
-  return {date,desc,amount:Math.abs(amt),type:amt>=0?'income':'expense',cat:a.cat,biz:a.biz,owner:ownerForBiz(a.biz),keep:true};
+  return applyVendorDefaults({date,desc,amount:Math.abs(amt),type:amt>=0?'income':'expense',cat:a.cat,biz:a.biz,owner:ownerForBiz(a.biz),keep:true});
 }
 /* --- Cash App guided import (2026-11-17) ---
    Cash App has no Plaid link, so its CSV gets a dedicated reader:
@@ -1274,24 +1295,121 @@ function parseCashAppCSV(text){
     if(notes&&notes!==desc&&!desc.includes(notes))desc=desc?desc+' — '+notes:notes;
     if(!desc)desc=(ty>=0&&c[ty])?c[ty]:'Cash App';
     const row=mkImportRow(date,desc,amt);
+    row.label=notes;row.cpName=name;
     const vr=(typeof vendorRule==='function')?vendorRule(desc):null;
     if(vr){row.cat=vr.cat;row.biz=vr.biz;row.owner=vr.owner||ownerForBiz(vr.biz)}
+    applyVendorDefaults(row);
     const typeText=ty>=0?String(c[ty]||'').toLowerCase():'';
     if(/cash out|add cash/.test(typeText)){row.self=true;row.keep=false}
     rows.push(row);
   }
   return {rows,skipped};
 }
+/* --- Cash App auto-post by label (v30.6, Nathan's Dec 11 rule) ---
+   SCOPED exception to the no-auto-log rule, Cash App helper ONLY:
+   a labeled PURCHASE whose category is derivable posts straight
+   into the books during the import itself. Derivation order:
+   standing vendor default (Home Depot) -> the label naming a
+   category outright (incl. standing rulings: gas/fuel -> veh,
+   Uber/Lyft/taxi -> travel) -> learned vendor rule -> the app's
+   suggestion rules (autoCatFull) on label + counterparty, real
+   matches only (the fallback guess does NOT count). Unlabeled
+   rows, inflows, self-transfers, duplicates and labeled rows with
+   no derivable category stay on the normal review screen. */
+const LABEL_CAT_SYNONYMS=[
+ [/\bgas\b|fuel|petrol|gasoline/,'veh'],
+ [/uber|lyft|taxi|\bcab\b/,'travel'],
+ [/contract labor|\blabor\b|crew/,'labor'],
+ [/materials|supplies|paint|lumber|tile/,'supplies'],
+ [/tools|equipment/,'tools'],
+ [/meals?|lunch|dinner|breakfast|restaurant/,'meals'],
+ [/hotel|flight|airfare|airline/,'travel'],
+ [/utilities|phone|internet|electric|water bill/,'util'],
+ [/insurance/,'ins'],
+ [/\bfees?\b|service charge/,'fees'],
+ [/software|subscription/,'soft'],
+ [/shipping|delivery/,'ship'],
+ [/rent|lease/,'rent'],
+ [/repairs?|maintenance/,'repairs'],
+ [/office/,'office'],
+ [/advertis|marketing/,'adv'],
+ [/training|conference|seminar/,'train'],
+ [/donat|tithe|charit/,'donate'],
+ [/tax|licen[cs]e/,'taxlic'],
+ [/interest/,'int'],
+ [/legal|attorney/,'legal'],
+ [/depreciation/,'dep'],
+ [/product|cogs|inventory/,'prod'],
+ [/vehicle|mileage|car repair|auto repair/,'veh'],
+];
+function labelCat(label){
+  const l=String(label||'').toLowerCase().replace(/[^a-z0-9&/ ]/g,' ').replace(/\s+/g,' ').trim();
+  if(!l)return null;
+  const exp=CATS.filter(c=>c[2]==='expense');
+  for(const c of exp){if(l===c[0])return c[0]}
+  let best=null;
+  for(const c of exp){const nm=c[1].toLowerCase();if((l===nm||l.includes(nm))&&(!best||nm.length>best[1].length))best=[c[0],nm]}
+  if(best)return best[0];
+  for(const [re,id] of LABEL_CAT_SYNONYMS){if(re.test(l))return id}
+  return null;
+}
+function cashAppDerive(row){
+  const dv=defaultVendorRule(row.desc);
+  if(dv&&dv.cat)return {cat:dv.cat,biz:dv.biz||row.biz,via:'vendor default'};
+  const lc=labelCat(row.label);
+  if(lc)return {cat:lc,biz:(dv&&dv.biz)?dv.biz:row.biz,via:'label'};
+  const vr=(typeof vendorRule==='function')?vendorRule(row.desc):null;
+  if(vr&&vr.cat)return {cat:vr.cat,biz:(dv&&dv.biz)?dv.biz:(vr.biz||row.biz),via:'vendor rule'};
+  const ac=autoCatFull((row.label?row.label+' — ':'')+row.desc,-Math.abs(row.amount));
+  if(ac.matched)return {cat:ac.cat,biz:(dv&&dv.biz)?dv.biz:ac.biz,via:'suggestion'};
+  return null;
+}
+function partitionCashApp(rows){
+  const posted=[],staged=[];let dupes=0;
+  for(const r of rows){
+    if(r.dupe){dupes++;staged.push(r);continue}
+    const labeled=!!(r.label&&String(r.label).trim());
+    if(r.type==='expense'&&labeled&&!r.self){
+      const d=cashAppDerive(r);
+      if(d){r.cat=d.cat;if(d.biz&&d.biz!==r.biz){r.biz=d.biz}r.owner=ownerForBiz(r.biz);r.autoVia=d.via;posted.push(r);continue}
+      r.noCat=true;
+    }
+    staged.push(r);
+  }
+  return {posted,staged,dupes};
+}
+function cashAppSummaryHTML(res,srcName){
+  const tot=res.posted.reduce((a,r)=>a+r.amount,0);
+  const list=res.posted.map(r=>`<div class="kv"><span>${r.date} · ${esc(r.desc)}</span><b>${fmt$(r.amount)} → ${esc(catName(r.cat))} · ${esc(bizName(r.biz))}</b></div>`).join('');
+  return `<div class="panel" style="margin-top:18px;border-color:var(--gold)"><h2>⚡ Cash App Auto-Post — ${esc(srcName)}</h2>
+    <p class="hint">Your label rule: labeled purchases with a derivable category posted straight into the books (snapshot taken first — the toast's ↩️ Undo restores the books exactly).</p>
+    <div class="kv"><span>⚡ Auto-posted</span><b>${res.posted.length} row${res.posted.length===1?'':'s'} · ${fmt$(tot)} total</b></div>
+    <div class="kv"><span>👀 Waiting for review</span><b>${res.staged.length} row${res.staged.length===1?'':'s'} below</b></div>
+    <div class="kv"><span>⚠️ Duplicates skipped</span><b>${res.dupes}</b></div>
+    ${res.posted.length?`<details style="margin-top:10px"><summary style="cursor:pointer">See the auto-posted rows</summary><div style="margin-top:8px">${list}</div></details>`:''}
+  </div>`;
+}
 function readCashAppFile(f){
   const r=new FileReader();
   r.onload=()=>{
     try{
       const out=parseCashAppCSV(String(r.result||''));
-      pendingImport=out.rows;
+      const allRows=out.rows;
       window._cashAppSkipped=out.skipped;
-      markDupes(pendingImport);
-      if(!pendingImport.length){toast('⚠️ No completed Cash App rows found in that file');return}
-      showImportPreview('Cash App — '+f.name);
+      markDupes(allRows);
+      if(!allRows.length){toast('⚠️ No completed Cash App rows found in that file');return}
+      const snap=booksSnapshot();
+      const res=partitionCashApp(allRows);
+      if(res.posted.length){
+        res.posted.forEach(rw=>{const nt={id:uid(),date:rw.date,desc:rw.desc,amount:rw.amount,type:'expense',cat:rw.cat,biz:rw.biz,method:'Cash App',note:rw.label||'',src:'cashapp-auto',owner:rw.owner||ownerForBiz(rw.biz)};nt.sig=txnSig(nt);DB.txns.push(nt)});
+        saveDB();fillYears();
+      }
+      pendingImport=res.staged;
+      const srcName='Cash App — '+f.name;
+      const banner=cashAppSummaryHTML(res,srcName);
+      if(pendingImport.length){showImportPreview(srcName);const pv=$('#importPrev');if(pv)pv.insertAdjacentHTML('afterbegin',banner)}
+      else{const pv=$('#importPrev');if(pv){pv.innerHTML=banner;pv.scrollIntoView({behavior:'smooth'})}}
+      if(res.posted.length){const tot=res.posted.reduce((a,rw)=>a+rw.amount,0);toastWithUndo('⚡ Auto-posted '+res.posted.length+' labeled Cash App purchase'+(res.posted.length===1?'':'s')+' — '+fmt$(tot),snap)}
     }catch(err){toast('⚠️ Could not read that file: '+err.message)}
   };
   r.readAsText(f);
@@ -1318,7 +1436,7 @@ function showImportPreview(srcName){
     <div class="twrap" style="max-height:380px;overflow-y:auto"><table><tr><th>✔</th><th>Date</th><th>Description</th><th>Type</th><th>Category</th><th>Business</th><th style="text-align:right">Amount</th></tr>
     ${pendingImport.map((r,i)=>`<tr ${r.dupe?'style="opacity:.55"':''}>
       <td><input type="checkbox" ${r.keep?'checked':''} onchange="pendingImport[${i}].keep=this.checked"></td>
-      <td style="white-space:nowrap">${r.date}</td><td>${esc(r.desc)}${r.dupe?' <span class="chip" style="border-color:var(--gold);color:var(--gold)">⚠️ duplicate?</span>':''}${r.self?' <span class="chip">↔ self-transfer</span>':''}</td>
+      <td style="white-space:nowrap">${r.date}</td><td>${esc(r.desc)}${r.dupe?' <span class="chip" style="border-color:var(--gold);color:var(--gold)">⚠️ duplicate?</span>':''}${r.self?' <span class="chip">↔ self-transfer</span>':''}${r.noCat?' <span class="chip" style="border-color:var(--gold);color:var(--gold)">🏷️ labeled — no category match</span>':''}</td>
       <td><select onchange="pendingImport[${i}].type=this.value;showImportPreview('${esc(srcName)}')"><option value="income" ${r.type==='income'?'selected':''}>Income</option><option value="expense" ${r.type==='expense'?'selected':''}>Expense</option></select></td>
       <td><select onchange="pendingImport[${i}].cat=this.value">${CATS.filter(c=>c[2]===r.type).map(c=>`<option value="${c[0]}" ${r.cat===c[0]?'selected':''}>${c[1]}</option>`).join('')}</select></td>
       <td><select onchange="pendingImport[${i}].biz=this.value">${BIZ.map(b=>`<option value="${b.id}" ${r.biz===b.id?'selected':''}>${b.n}</option>`).join('')}</select></td>
