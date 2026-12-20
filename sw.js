@@ -1,9 +1,10 @@
-/* N8Books service worker — offline-first app shell */
-const CACHE = 'n8books-v35';
+/* N8Books service worker — offline-first app shell (v30.7 / FLEET-48) */
+const CACHE = 'n8books-v36';
 const OCR_CACHE = 'n8books-ocr-v1';
 const ASSETS = [
   './',
   './index.html',
+  './n8books.html',
   './manifest.webmanifest',
   './icons/icon-192.png',
   './icons/icon-512.png',
@@ -14,14 +15,19 @@ const ASSETS = [
 /* OCR (receipt scan) assets live on the jsDelivr CDN. They are far too large
    and too numerous (engine + wasm core + English traineddata) to precache
    reliably at install, so they are runtime-cached on first scan instead:
-   the first scan needs internet, later scans reuse the cached copies. */
+   the first scan needs internet, later scans reuse the cached copies.
+   FLEET-48: the install-time warm of the loader script is gone — SW updates
+   no longer spend data/battery downloading OCR code nobody asked for. */
 const OCR_HOSTS = ['cdn.jsdelivr.net', 'unpkg.com', 'cdn.jsdelivr.com'];
 const isOCR = url => OCR_HOSTS.includes(url.hostname) && /tesseract|tessdata/.test(url.pathname + url.search);
+/* Versioned static assets (icons, manifest) never change inside a CACHE
+   generation, so they are served cache-only — no background revalidation
+   fetch on every request. Documents keep stale-while-revalidate below,
+   which is the app's update path. */
+const STATIC_RE = /\/(icons\/[^/]+|manifest\.webmanifest)$/;
 self.addEventListener('install', e => {
   e.waitUntil(
     caches.open(CACHE).then(c => c.addAll(ASSETS))
-      /* best-effort warm of just the small OCR loader script; never fail install */
-      .then(() => caches.open(OCR_CACHE).then(c => c.add('https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js')).catch(() => {}))
       .then(() => self.skipWaiting())
   );
 });
@@ -50,6 +56,15 @@ self.addEventListener('fetch', e => {
     );
     return;
   }
+  if (url.origin === location.origin && STATIC_RE.test(url.pathname)) {
+    e.respondWith(
+      caches.match(e.request, { ignoreSearch: true }).then(hit => hit || fetch(e.request).then(res => {
+        if (res && res.ok) { const copy = res.clone(); caches.open(CACHE).then(c => c.put(e.request, copy)); }
+        return res;
+      }))
+    );
+    return;
+  }
   e.respondWith(
     caches.match(e.request, { ignoreSearch: true }).then(hit => {
       const net = fetch(e.request).then(res => {
@@ -59,7 +74,11 @@ self.addEventListener('fetch', e => {
         }
         return res;
       }).catch(() => hit);
-      return hit || net;
+      /* offline + uncached navigation: fall back to the cached app shell
+         instead of the browser's error page */
+      if (hit) return hit;
+      if (e.request.mode === 'navigate') return net.then(r => r || caches.match('./index.html'));
+      return net;
     })
   );
 });
